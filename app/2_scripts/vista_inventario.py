@@ -362,10 +362,10 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         status_text = st.empty()
         progress_bar = st.progress(0.0)
         
-        # 1️⃣ DESCARGA SEGURA EN SUB-LOTES (Para evitar URL extremadamente larga y Error 520)
+        # 1️⃣ DESCARGA SEGURA EN SUB-LOTES (Evita URL larga y Error 520 de Cloudflare)
         status_text.caption("🔍 Analizando catálogo en bloques seguros...")
         libros_data = []
-        lote_select = 200 # Bloques de 200 IDs mantienen la URL corta y segura para Cloudflare
+        lote_select = 200
         
         for idx in range(0, len(lista_ids), lote_select):
             sub_ids = lista_ids[idx:idx + lote_select]
@@ -378,19 +378,31 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
             progress_bar.empty()
             return False, "No se encontraron los registros en la base de datos."
 
-        # 2️⃣ FILTRADO Y CONSTRUCCIÓN DE PAYLOADS
+        # 2️⃣ FILTRADO Y CONSTRUCCIÓN DE PAYLOADS CON BLINDAJE CONTRA NULOS (NoneType)
         registros_a_actualizar = []
         for row in libros_data:
             precio_base = row.get("precio_original")
-            if precio_base is None or float(precio_base) == 0:
-                precio_base = row.get("precio", 0.0)
+            
+            # Saneamiento del precio_original contra None o vacíos
+            if precio_base is None or str(precio_base).strip() == "" or float(precio_base) == 0:
+                precio_base = row.get("precio")
+            
+            # Saneamiento del precio_venta contra None o vacíos
+            if precio_base is None or str(precio_base).strip() == "":
+                precio_base = 0.0
             
             precio_base = float(precio_base)
             nuevo_precio = round(precio_base * factor, 0)
             
+            # Saneamiento seguro para la comparación de precios
+            precio_actual_db = row.get("precio")
+            if precio_actual_db is None or str(precio_actual_db).strip() == "":
+                precio_actual_db = 0.0
+            precio_actual_db = float(precio_actual_db)
+            
             # Comparamos si ya tiene los valores idénticos para no sobreescribir innecesariamente
             ya_actualizado = (
-                float(row.get("precio", 0.0)) == nuevo_precio and
+                precio_actual_db == nuevo_precio and
                 row.get("descuento_inicio") == f_ini_str and
                 row.get("descuento_fin") == f_fin_str
             )
@@ -411,7 +423,7 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         # 3️⃣ ESCRITURA EN SUB-LOTES (Con Barra de Progreso Activa)
         if registros_a_actualizar:
             total_items = len(registros_a_actualizar)
-            lote_size = 25 # Lotes de escritura pequeños de 25 registros
+            lote_size = 25
             
             for i in range(0, total_items, lote_size):
                 sub_lote = registros_a_actualizar[i:i + lote_size]
