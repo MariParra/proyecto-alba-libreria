@@ -359,13 +359,28 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
     f_fin_str = None if sin_vigencia else (fecha_fin.strftime("%Y-%m-%d") if fecha_fin else None)
     
     try:
-        response = conn.table("libros").select("libro_id, precio, precio_original, descuento_inicio, descuento_fin").in_("libro_id", lista_ids).execute()
-        if not response.data:
+        status_text = st.empty()
+        progress_bar = st.progress(0.0)
+        
+        # 1️⃣ DESCARGA SEGURA EN SUB-LOTES (Para evitar URL extremadamente larga y Error 520)
+        status_text.caption("🔍 Analizando catálogo en bloques seguros...")
+        libros_data = []
+        lote_select = 200 # Bloques de 200 IDs mantienen la URL corta y segura para Cloudflare
+        
+        for idx in range(0, len(lista_ids), lote_select):
+            sub_ids = lista_ids[idx:idx + lote_select]
+            response = conn.table("libros").select("libro_id, precio, precio_original, descuento_inicio, descuento_fin").in_("libro_id", sub_ids).execute()
+            if response.data:
+                libros_data.extend(response.data)
+        
+        if not libros_data:
+            status_text.empty()
+            progress_bar.empty()
             return False, "No se encontraron los registros en la base de datos."
 
+        # 2️⃣ FILTRADO Y CONSTRUCCIÓN DE PAYLOADS
         registros_a_actualizar = []
-        
-        for row in response.data:
+        for row in libros_data:
             precio_base = row.get("precio_original")
             if precio_base is None or float(precio_base) == 0:
                 precio_base = row.get("precio", 0.0)
@@ -393,28 +408,24 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
                 
             registros_a_actualizar.append(datos_libro)
             
+        # 3️⃣ ESCRITURA EN SUB-LOTES (Con Barra de Progreso Activa)
         if registros_a_actualizar:
             total_items = len(registros_a_actualizar)
-            # sub-lotes ultra-estables de 25 registros
-            lote_size = 25
+            lote_size = 25 # Lotes de escritura pequeños de 25 registros
             
-            # Elementos visuales del progreso en Streamlit
-            status_text = st.empty()
-            progress_bar = st.progress(0.0)
-            
-            for index, i in enumerate(range(0, total_items, lote_size)):
+            for i in range(0, total_items, lote_size):
                 sub_lote = registros_a_actualizar[i:i + lote_size]
                 conn.table("libros").upsert(sub_lote, on_conflict="libro_id").execute()
                 
-                # Cálculo de porcentaje para la barra de progreso
+                # Actualización de la barra de progreso en tiempo real
                 porcentaje_avance = min(1.0, (i + len(sub_lote)) / total_items)
                 progress_bar.progress(porcentaje_avance)
-                status_text.caption(f"⏳ Procesando: {min(total_items, i + len(sub_lote))} de {total_items} libros...")
-                time.sleep(0.1)
+                status_text.caption(f"🚀 Aplicando descuento: {min(total_items, i + len(sub_lote))} de {total_items} libros...")
+                time.sleep(0.05)
                 
-            # Limpieza visual final
-            status_text.empty()
-            progress_bar.empty()
+        # Limpieza de elementos visuales
+        status_text.empty()
+        progress_bar.empty()
             
         cargar_datos_completos.clear()
         
@@ -427,6 +438,10 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         return True, mensaje_exito
         
     except Exception as e:
+        # Limpieza visual en caso de error
+        if 'status_text' in locals(): status_text.empty()
+        if 'progress_bar' in locals(): progress_bar.empty()
+        
         email_usuario = st.session_state.get('email_usuario', 'Desconocido')
         error_detalle = f"Fallo en descuento masivo del {porcentaje}%. Detalle: {e}"
         log_error(
