@@ -91,7 +91,7 @@ def cargar_datos_completos():
             if mask_expirado.any():
                 df.loc[mask_expirado, 'precio'] = df.loc[mask_expirado, 'precio_original']
                 
-                # Sincronizamos en segundo plano a Supabase
+                                # Sincronizamos en segundo plano a Supabase en sub-lotes pequeños
                 try:
                     libros_a_restaurar = df.loc[mask_expirado, ['libro_id', 'precio_original']].copy()
                     libros_a_restaurar.rename(columns={'precio_original': 'precio'}, inplace=True)
@@ -100,7 +100,12 @@ def cargar_datos_completos():
                     
                     datos_restaurar = libros_a_restaurar.to_dict(orient='records')
                     if datos_restaurar:
-                        conn.table("libros").upsert(datos_restaurar, on_conflict='libro_id').execute()
+                        # 🚀 Restauración en sub-lotes ultra-seguros para evitar Error 520 al recargar
+                        lote_restaurar = 50
+                        for i in range(0, len(datos_restaurar), lote_restaurar):
+                            sub_lote_rest = datos_restaurar[i:i + lote_restaurar]
+                            conn.table("libros").upsert(sub_lote_rest, on_conflict='libro_id').execute()
+                            time.sleep(0.05)
                 except Exception as ex_db:
                     log_error(
                         vista="vista_inventario",
@@ -342,19 +347,18 @@ def eliminar_libro(libro_id):
         )
         return False, str(e)
 
-def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin=None):
+def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin=None, sin_vigencia=False):
     if not lista_ids: 
         return False, "No hay libros seleccionados para aplicar descuento."
     
     conn = get_db_connection()
     factor = 1.0 - (porcentaje / 100.0)
     
-    # Formateamos las fechas de antemano para comparar de forma segura
-    f_ini_str = fecha_inicio.strftime("%Y-%m-%d") if fecha_inicio else None
-    f_fin_str = fecha_fin.strftime("%Y-%m-%d") if fecha_fin else None
+    # Formateamos las fechas de antemano o las dejamos nulas si no pierden vigencia
+    f_ini_str = None if sin_vigencia else (fecha_inicio.strftime("%Y-%m-%d") if fecha_inicio else None)
+    f_fin_str = None if sin_vigencia else (fecha_fin.strftime("%Y-%m-%d") if fecha_fin else None)
     
     try:
-        # Obtenemos la información base de los libros seleccionados
         response = conn.table("libros").select("libro_id, precio, precio_original, descuento_inicio, descuento_fin").in_("libro_id", lista_ids).execute()
         if not response.data:
             return False, "No se encontraron los registros en la base de datos."
@@ -363,15 +367,13 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         
         for row in response.data:
             precio_base = row.get("precio_original")
-            # Si no tiene precio original, se usa el precio actual como base
             if precio_base is None or float(precio_base) == 0:
                 precio_base = row.get("precio", 0.0)
             
             precio_base = float(precio_base)
             nuevo_precio = round(precio_base * factor, 0)
             
-            # --- EVITAR ESCRITURA INNECESARIA ---
-            # Si el precio y las fechas ya son exactamente iguales en BD, omitimos este libro
+            # Comparamos si ya tiene los valores idénticos para no sobreescribir innecesariamente
             ya_actualizado = (
                 float(row.get("precio", 0.0)) == nuevo_precio and
                 row.get("descuento_inicio") == f_ini_str and
@@ -379,31 +381,40 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
             )
             
             if ya_actualizado:
-                continue # Nos saltamos el libro para no generar carga en la base de datos
+                continue
             
-            # Construimos el objeto de actualización incluyendo la llave primaria 'libro_id'
             datos_libro = {
                 "libro_id": int(row["libro_id"]),
                 "precio_original": precio_base,
-                "precio": nuevo_precio
+                "precio": nuevo_precio,
+                "descuento_inicio": f_ini_str,
+                "descuento_fin": f_fin_str
             }
-            
-            if f_ini_str:
-                datos_libro["descuento_inicio"] = f_ini_str
-            if f_fin_str:
-                datos_libro["descuento_fin"] = f_fin_str
                 
             registros_a_actualizar.append(datos_libro)
             
-        # Ejecutamos un único upsert masivo en sub-lotes pequeños y controlados
         if registros_a_actualizar:
-            # Procesamos en sub-lotes pequeños de 50 para máxima estabilidad
-            lote_size = 50
-            for i in range(0, len(registros_a_actualizar), lote_size):
+            total_items = len(registros_a_actualizar)
+            # sub-lotes ultra-estables de 25 registros
+            lote_size = 25
+            
+            # Elementos visuales del progreso en Streamlit
+            status_text = st.empty()
+            progress_bar = st.progress(0.0)
+            
+            for index, i in enumerate(range(0, total_items, lote_size)):
                 sub_lote = registros_a_actualizar[i:i + lote_size]
                 conn.table("libros").upsert(sub_lote, on_conflict="libro_id").execute()
-                # Pausa de cortesía de 100ms para permitir que PostgreSQL/Triggers respiren
+                
+                # Cálculo de porcentaje para la barra de progreso
+                porcentaje_avance = min(1.0, (i + len(sub_lote)) / total_items)
+                progress_bar.progress(porcentaje_avance)
+                status_text.caption(f"⏳ Procesando: {min(total_items, i + len(sub_lote))} de {total_items} libros...")
                 time.sleep(0.1)
+                
+            # Limpieza visual final
+            status_text.empty()
+            progress_bar.empty()
             
         cargar_datos_completos.clear()
         
@@ -411,7 +422,7 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         if libros_modificados_cant > 0:
             mensaje_exito = f"Se actualizó el precio de {libros_modificados_cant} libros con un {porcentaje}% de descuento exitosamente."
         else:
-            mensaje_exito = "Todos los libros seleccionados ya contaban con este descuento y vigencia aplicados previamente."
+            mensaje_exito = "Todos los libros seleccionados ya contaban con este descuento aplicado."
             
         return True, mensaje_exito
         
@@ -884,28 +895,45 @@ def mostrar_inventario():
         st.caption("Nota: Aplicar un 0% restaura los libros a su Precio Original.")
         
         st.markdown("📅 **Vigencia del Descuento Masivo**")
-        col_desc_f1, col_desc_f2 = st.columns(2)
-        fecha_inicio = col_desc_f1.date_input("Fecha de Inicio:", value=datetime.now().date(), key="f_ini_desc")
-        fecha_fin = col_desc_f2.date_input("Fecha de Término:", value=datetime.now().date() + timedelta(days=30), key="f_fin_desc")
+        
+        # 1️⃣ NUEVO CHECKBOX: Sin límite de vigencia
+        sin_vigencia_chk = st.checkbox("♾️ El descuento es permanente (no pierde vigencia / sin fechas límite)", value=False)
+        
+        fecha_inicio = datetime.now().date()
+        fecha_fin = datetime.now().date() + timedelta(days=30)
+        
+        if not sin_vigencia_chk:
+            col_desc_f1, col_desc_f2 = st.columns(2)
+            fecha_inicio = col_desc_f1.date_input("Fecha de Inicio:", value=fecha_inicio, key="f_ini_desc")
+            fecha_fin = col_desc_f2.date_input("Fecha de Término:", value=fecha_fin, key="f_fin_desc")
         
         if st.button("🚀 Confirmar y Aplicar Descuento", type="primary", use_container_width=True):
-            if fecha_inicio > fecha_fin:
+            if not sin_vigencia_chk and fecha_inicio > fecha_fin:
                 st.error("Error: La fecha de inicio no puede ser posterior a la fecha de término.")
             elif df_filtrado.empty:
                 st.warning("No hay libros visibles o filtrados para aplicar el descuento.")
             else:
                 lista_ids = df_filtrado['libro_id'].tolist()
-                with st.spinner("Aplicando descuento..."):
-                    success, mensaje = aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio, fecha_fin)
+                with st.spinner("Preparando lotes de actualización..."):
+                    success, mensaje = aplicar_descuento_masivo(
+                        lista_ids, 
+                        porcentaje, 
+                        fecha_inicio=None if sin_vigencia_chk else fecha_inicio, 
+                        fecha_fin=None if sin_vigencia_chk else fecha_fin,
+                        sin_vigencia=sin_vigencia_chk
+                    )
                 if success:
                     st.success(mensaje)
                     st.snow()
                     
-                    # UX: Limpieza de inputs del descuento masivo antes de st.rerun
-                    if 'slider_descuento' in st.session_state: del st.session_state['slider_descuento']
+                    # UX: Limpieza de inputs de sesión
+                    if 'slider_descuento' in st.session_state: 
+                        del st.session_state['slider_descuento']
                     time.sleep(2)
                     st.rerun()
-                else: st.error(f"Error al aplicar descuento: {mensaje}")
+                else: 
+                    st.error(f"Error al aplicar descuento: {mensaje}")
+
 
     with tab_eliminar:
         st.markdown("#### 🗑️ Borrar del Catálogo")
