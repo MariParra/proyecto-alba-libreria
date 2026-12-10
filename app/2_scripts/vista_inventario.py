@@ -383,7 +383,7 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         # Ejecutamos un único upsert masivo en lugar de múltiples updates individuales
         if registros_a_actualizar:
             # Procesamos en sub-lotes de 100 en 100 como medida extra de seguridad ante payloads muy grandes
-            lote_size = 250
+            lote_size = 100
             for i in range(0, len(registros_a_actualizar), lote_size):
                 sub_lote = registros_a_actualizar[i:i + lote_size]
                 conn.table("libros").upsert(sub_lote, on_conflict="libro_id").execute()
