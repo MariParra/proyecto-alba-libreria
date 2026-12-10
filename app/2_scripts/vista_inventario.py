@@ -349,9 +349,13 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
     conn = get_db_connection()
     factor = 1.0 - (porcentaje / 100.0)
     
+    # Formateamos las fechas de antemano para comparar de forma segura
+    f_ini_str = fecha_inicio.strftime("%Y-%m-%d") if fecha_inicio else None
+    f_fin_str = fecha_fin.strftime("%Y-%m-%d") if fecha_fin else None
+    
     try:
         # Obtenemos la información base de los libros seleccionados
-        response = conn.table("libros").select("libro_id, precio, precio_original").in_("libro_id", lista_ids).execute()
+        response = conn.table("libros").select("libro_id, precio, precio_original, descuento_inicio, descuento_fin").in_("libro_id", lista_ids).execute()
         if not response.data:
             return False, "No se encontraron los registros en la base de datos."
 
@@ -366,6 +370,17 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
             precio_base = float(precio_base)
             nuevo_precio = round(precio_base * factor, 0)
             
+            # --- EVITAR ESCRITURA INNECESARIA ---
+            # Si el precio y las fechas ya son exactamente iguales en BD, omitimos este libro
+            ya_actualizado = (
+                float(row.get("precio", 0.0)) == nuevo_precio and
+                row.get("descuento_inicio") == f_ini_str and
+                row.get("descuento_fin") == f_fin_str
+            )
+            
+            if ya_actualizado:
+                continue # Nos saltamos el libro para no generar carga en la base de datos
+            
             # Construimos el objeto de actualización incluyendo la llave primaria 'libro_id'
             datos_libro = {
                 "libro_id": int(row["libro_id"]),
@@ -373,23 +388,32 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
                 "precio": nuevo_precio
             }
             
-            if fecha_inicio:
-                datos_libro["descuento_inicio"] = fecha_inicio.strftime("%Y-%m-%d")
-            if fecha_fin:
-                datos_libro["descuento_fin"] = fecha_fin.strftime("%Y-%m-%d")
+            if f_ini_str:
+                datos_libro["descuento_inicio"] = f_ini_str
+            if f_fin_str:
+                datos_libro["descuento_fin"] = f_fin_str
                 
             registros_a_actualizar.append(datos_libro)
             
-        # Ejecutamos un único upsert masivo en lugar de múltiples updates individuales
+        # Ejecutamos un único upsert masivo en sub-lotes pequeños y controlados
         if registros_a_actualizar:
-            # Procesamos en sub-lotes de 100 en 100 como medida extra de seguridad ante payloads muy grandes
-            lote_size = 100
+            # Procesamos en sub-lotes pequeños de 50 para máxima estabilidad
+            lote_size = 50
             for i in range(0, len(registros_a_actualizar), lote_size):
                 sub_lote = registros_a_actualizar[i:i + lote_size]
                 conn.table("libros").upsert(sub_lote, on_conflict="libro_id").execute()
+                # Pausa de cortesía de 100ms para permitir que PostgreSQL/Triggers respiren
+                time.sleep(0.1)
             
         cargar_datos_completos.clear()
-        return True, f"Se actualizó el precio de {len(registros_a_actualizar)} libros con un {porcentaje}% de descuento exitosamente."
+        
+        libros_modificados_cant = len(registros_a_actualizar)
+        if libros_modificados_cant > 0:
+            mensaje_exito = f"Se actualizó el precio de {libros_modificados_cant} libros con un {porcentaje}% de descuento exitosamente."
+        else:
+            mensaje_exito = "Todos los libros seleccionados ya contaban con este descuento y vigencia aplicados previamente."
+            
+        return True, mensaje_exito
         
     except Exception as e:
         email_usuario = st.session_state.get('email_usuario', 'Desconocido')
