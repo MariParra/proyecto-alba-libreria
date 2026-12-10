@@ -343,38 +343,57 @@ def eliminar_libro(libro_id):
         return False, str(e)
 
 def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin=None):
-    if not lista_ids: return False, "No hay libros seleccionados para aplicar descuento."
+    if not lista_ids: 
+        return False, "No hay libros seleccionados para aplicar descuento."
+    
     conn = get_db_connection()
     factor = 1.0 - (porcentaje / 100.0)
+    
     try:
+        # Obtenemos la información base de los libros seleccionados
         response = conn.table("libros").select("libro_id, precio, precio_original").in_("libro_id", lista_ids).execute()
         if not response.data:
             return False, "No se encontraron los registros en la base de datos."
 
-        actualizados = 0
+        registros_a_actualizar = []
+        
         for row in response.data:
             precio_base = row.get("precio_original")
+            # Si no tiene precio original, se usa el precio actual como base
             if precio_base is None or float(precio_base) == 0:
                 precio_base = row.get("precio", 0.0)
-                conn.table("libros").update({"precio_original": precio_base}).eq("libro_id", row["libro_id"]).execute()
-
+            
             precio_base = float(precio_base)
             nuevo_precio = round(precio_base * factor, 0)
             
-            datos_update = {"precio": nuevo_precio}
-            if fecha_inicio:
-                datos_update["descuento_inicio"] = fecha_inicio.strftime("%Y-%m-%d")
-            if fecha_fin:
-                datos_update["descuento_fin"] = fecha_fin.strftime("%Y-%m-%d")
+            # Construimos el objeto de actualización incluyendo la llave primaria 'libro_id'
+            datos_libro = {
+                "libro_id": int(row["libro_id"]),
+                "precio_original": precio_base,
+                "precio": nuevo_precio
+            }
             
-            conn.table("libros").update(datos_update).eq("libro_id", row["libro_id"]).execute()
-            actualizados += 1
+            if fecha_inicio:
+                datos_libro["descuento_inicio"] = fecha_inicio.strftime("%Y-%m-%d")
+            if fecha_fin:
+                datos_libro["descuento_fin"] = fecha_fin.strftime("%Y-%m-%d")
+                
+            registros_a_actualizar.append(datos_libro)
+            
+        # Ejecutamos un único upsert masivo en lugar de múltiples updates individuales
+        if registros_a_actualizar:
+            # Procesamos en sub-lotes de 100 en 100 como medida extra de seguridad ante payloads muy grandes
+            lote_size = 250
+            for i in range(0, len(registros_a_actualizar), lote_size):
+                sub_lote = registros_a_actualizar[i:i + lote_size]
+                conn.table("libros").upsert(sub_lote, on_conflict="libro_id").execute()
             
         cargar_datos_completos.clear()
-        return True, f"Se actualizó el precio de {actualizados} libros con un {porcentaje}% de descuento."
+        return True, f"Se actualizó el precio de {len(registros_a_actualizar)} libros con un {porcentaje}% de descuento exitosamente."
+        
     except Exception as e:
         email_usuario = st.session_state.get('email_usuario', 'Desconocido')
-        error_detalle = f"Fallo en descuento masivo del {porcentaje}%. Error en el bucle de actualización. Detalle: {e}"
+        error_detalle = f"Fallo en descuento masivo del {porcentaje}%. Detalle: {e}"
         log_error(
             vista="vista_inventario",
             funcion="aplicar_descuento_masivo",

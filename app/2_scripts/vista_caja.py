@@ -596,7 +596,7 @@ def mostrar_caja():
                         item['descuento_manual'] = (float(item.get('precio_catalogo', 0.0)) * int(item.get('cantidad', 1))) * (valor_descuento_manual / 100)
 
                 # Se recalcula el precio final del ítem con TODA la data
-                precio_cat_item = float(item.get('precio_catalogo_original', item.get('precio_catalogo', 0.0)))
+                precio_cat_item = float(item.get('precio_original', item.get('precio_catalogo', 0.0)))
                 desc_libro_item = float(item.get('descuento_libro', 0.0))
                 desc_cupon_item = float(item.get('descuento_cupon', 0.0)) # Asumimos que ya está calculado
                 desc_manual_item = float(item.get('descuento_manual', 0.0)) / int(item.get('cantidad', 1)) # por unidad
@@ -770,7 +770,7 @@ def mostrar_caja():
             total_descuentos_libros = 0.0
             
             for item in st.session_state.carrito_caja:
-                precio_base = float(item['precio_catalogo'])
+                precio_base = float(item.get('precio_original', item['precio_catalogo']))
                 precio_con_desc_l = float(item['precio_cobrado'])
                 desc_l_monto = precio_base - precio_con_desc_l
                 
@@ -890,7 +890,7 @@ def mostrar_caja():
                     carrito_ajustado = []
                     for item in st.session_state.carrito_caja:
                         item_copy = item.copy()
-                        precio_base = float(item_copy['precio_catalogo'])
+                        precio_base = float(item_copy.get('precio_original', item_copy['precio_catalogo']))
                         precio_con_desc_l = float(item_copy['precio_cobrado'])
                         desc_l_monto = precio_base - precio_con_desc_l
                         
