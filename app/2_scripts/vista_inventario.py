@@ -378,29 +378,35 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
             progress_bar.empty()
             return False, "No se encontraron los registros en la base de datos."
 
-        # 2️⃣ FILTRADO Y CONSTRUCCIÓN DE PAYLOADS CON BLINDAJE CONTRA NULOS (NoneType)
+        # 2️⃣ FILTRADO Y CONSTRUCCIÓN DE PAYLOADS CON FILTRADO DE PRECIOS NULOS O CERO
         registros_a_actualizar = []
         for row in libros_data:
-            precio_base = row.get("precio_original")
             
-            # Saneamiento del precio_original contra None o vacíos
-            if precio_base is None or str(precio_base).strip() == "" or float(precio_base) == 0:
-                precio_base = row.get("precio")
+            raw_original = row.get("precio_original")
+            raw_precio = row.get("precio")
             
-            # Saneamiento del precio_venta contra None o vacíos
-            if precio_base is None or str(precio_base).strip() == "":
+            # Determinamos el valor numérico base de forma 100% segura
+            if raw_original is not None and str(raw_original).strip() != "" and float(raw_original) > 0:
+                precio_base = float(raw_original)
+            elif raw_precio is not None and str(raw_precio).strip() != "" and float(raw_precio) > 0:
+                precio_base = float(raw_precio)
+            else:
                 precio_base = 0.0
             
-            precio_base = float(precio_base)
+            # 🎯 FILTRADO PREVENTIVO: Si el libro no tiene precio o es $0, se descarta del descuento de antemano
+            if precio_base <= 0.0:
+                continue
+            
+            # Calculamos el nuevo precio con descuento
             nuevo_precio = round(precio_base * factor, 0)
             
-            # Saneamiento seguro para la comparación de precios
-            precio_actual_db = row.get("precio")
-            if precio_actual_db is None or str(precio_actual_db).strip() == "":
+            # Determinamos el precio actual registrado en base de datos para comparar
+            if raw_precio is not None and str(raw_precio).strip() != "":
+                precio_actual_db = float(raw_precio)
+            else:
                 precio_actual_db = 0.0
-            precio_actual_db = float(precio_actual_db)
             
-            # Comparamos si ya tiene los valores idénticos para no sobreescribir innecesariamente
+            # Comparamos si ya tiene los valores idénticos para no sobreescribir de forma redundante
             ya_actualizado = (
                 precio_actual_db == nuevo_precio and
                 row.get("descuento_inicio") == f_ini_str and
@@ -443,9 +449,9 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
         
         libros_modificados_cant = len(registros_a_actualizar)
         if libros_modificados_cant > 0:
-            mensaje_exito = f"Se actualizó el precio de {libros_modificados_cant} libros con un {porcentaje}% de descuento exitosamente."
+            mensaje_exito = f"Se actualizó el precio de {libros_modificados_cant} libros con un {porcentaje}% de descuento exitosamente (se omitieron los libros sin precio)."
         else:
-            mensaje_exito = "Todos los libros seleccionados ya contaban con este descuento aplicado."
+            mensaje_exito = "Todos los libros seleccionados ya contaban con este descuento aplicado o no contaban con un precio válido."
             
         return True, mensaje_exito
         
@@ -463,6 +469,7 @@ def aplicar_descuento_masivo(lista_ids, porcentaje, fecha_inicio=None, fecha_fin
             email_usuario=email_usuario
         )
         return False, str(e)
+
 
 def actualizar_visibilidad_batch(df_con_cambios):
     conn = get_db_connection()
