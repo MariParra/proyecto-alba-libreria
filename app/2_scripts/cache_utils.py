@@ -8,7 +8,8 @@ from datetime import datetime
 def obtener_libros_publicables():
     """
     Filtro Maestro: Obtiene libros visibles, con precio > 0 y con portada en el bucket.
-    Versión blindada contra el límite de 1000 registros, caracteres invisibles y descuentos expirados.
+    Versión blindada contra el límite de 1000 registros, caracteres invisibles, descuentos expirados,
+    y optimizada para soportar portadas livianas en formato WebP con respaldo JPG.
     """
     try:
         conn = get_db_connection()
@@ -95,14 +96,19 @@ def obtener_libros_publicables():
             
             offset += 100
         
-        # 3. Filtrar por portadas existentes en bucket
-        df_libros['portada_esperada'] = df_libros['libro_id'].apply(lambda id: f"{int(id)}.jpg".strip())
-        df_libros['tiene_portada'] = df_libros['portada_esperada'].isin(portadas_existentes)
+        # 3. 🌟 FILTRADO MULTI-FORMATO OPTIMIZADO (Acepta WebP y JPG)
+        df_libros['portada_esperada_webp'] = df_libros['libro_id'].apply(lambda id: f"{int(id)}.webp".strip())
+        df_libros['portada_esperada_jpg'] = df_libros['libro_id'].apply(lambda id: f"{int(id)}.jpg".strip())
+        
+        df_libros['tiene_portada'] = (
+            df_libros['portada_esperada_webp'].isin(portadas_existentes) | 
+            df_libros['portada_esperada_jpg'].isin(portadas_existentes)
+        )
         
         df_final = df_libros[df_libros['tiene_portada'] == True].copy()
         
         # Limpieza de columnas auxiliares
-        columnas_a_borrar = ['portada_esperada', 'tiene_portada']
+        columnas_a_borrar = ['portada_esperada_webp', 'portada_esperada_jpg', 'tiene_portada']
         if 'f_ini_dt' in df_final.columns:
             columnas_a_borrar.extend(['f_ini_dt', 'f_fin_dt'])
         df_final.drop(columns=columnas_a_borrar, inplace=True, errors='ignore')
