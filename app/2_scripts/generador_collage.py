@@ -310,17 +310,27 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
                 draw.rectangle([x_card, y_card, x_card + cell_w, y_card + cell_h], fill=CARD_COLOR)
 
             y_img = y_card + y_img_offset
-            try:
-                url_portada = f"{url_base_supabase}{libro['libro_id']}.jpg"
-                response = requests.get(url_portada, stream=True, timeout=5)
-                response.raise_for_status()
-                portada_img = Image.open(response.raw).convert("RGBA")
-                
-                portada_img.thumbnail((int(cell_w - 24), img_height)) 
-                x_img = x_card + (cell_w - portada_img.width) / 2
-                
-                img.paste(portada_img, (int(x_img), int(y_img)), portada_img)
-            except Exception:
+            portada_cargada = False
+
+            # Intentamos descargar primero la versión óptima en .webp y luego en .jpg como plan de respaldo
+            for ext in [".webp", ".jpg"]:
+                try:
+                    url_portada = f"{url_base_supabase}{libro['libro_id']}{ext}"
+                    response = requests.get(url_portada, stream=True, timeout=5)
+                    response.raise_for_status()
+                    portada_img = Image.open(response.raw).convert("RGBA")
+
+                    portada_img.thumbnail((int(cell_w - 24), img_height))
+                    x_img = x_card + (cell_w - portada_img.width) / 2
+
+                    img.paste(portada_img, (int(x_img), int(y_img)), portada_img)
+                    portada_cargada = True
+                    break  # Si carga con éxito, rompemos el bucle de formatos
+                except Exception:
+                    continue  # Si falla el .webp, intenta con el .jpg
+
+            # Si ambos formatos fallan, dibujamos el rectángulo de marcador de posición (placeholder)
+            if not portada_cargada:
                 draw.rectangle([x_card + 24, y_img, x_card + cell_w - 24, y_img + img_height], fill=(245, 238, 241))
 
             if int(libro.get('stock', 0)) > 0:
