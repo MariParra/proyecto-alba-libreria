@@ -207,7 +207,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-
 # --- ENRUTADOR DE PÁGINAS LEGALES ---
 @st.cache_data(ttl=1800)
 def obtener_texto_legal(archivo):
@@ -219,7 +218,6 @@ def obtener_texto_legal(archivo):
         return (
             "El texto aún no ha sido configurado. Visita el panel de administración."
         )
-
 
 seccion_actual = st.query_params.get("seccion", "inicio")
 
@@ -253,7 +251,6 @@ elif seccion_actual == "envios":
 if "carrito_publico" not in st.session_state:
     st.session_state.carrito_publico = {}
 
-
 def agregar_al_carrito(libro_id, titulo, precio):
     if libro_id in st.session_state.carrito_publico:
         st.session_state.carrito_publico[libro_id]["cantidad"] += 1
@@ -265,11 +262,9 @@ def agregar_al_carrito(libro_id, titulo, precio):
         }
     st.toast(f"✅ ¡Añadido a tu bolsa: '{titulo}'!")
 
-
 def quitar_del_carrito(libro_id):
     if libro_id in st.session_state.carrito_publico:
         del st.session_state.carrito_publico[libro_id]
-
 
 # --- CABECERA PRINCIPAL CON ICONO ---
 st.markdown(
@@ -284,7 +279,7 @@ st.markdown(
 )
 
 # =====================================================================
-# CARGA DE DATOS
+# CARGA DE DATOS (⚡ OPTIMIZACIÓN 1: CAMPOS ESPECÍFICOS SELECCIONADOS)
 # =====================================================================
 with st.spinner("Acomodando los libros en la vitrina..."):
     df_catalogo = obtener_libros_publicables()
@@ -579,7 +574,6 @@ else:
     )
 
     # --- CUADRÍCULA PRINCIPAL DE LIBROS ---
-        # --- CUADRÍCULA PRINCIPAL DE LIBROS ---
     columnas = st.columns(3)
     for index, row in df_filtrado.reset_index(drop=True).iterrows():
         col = columnas[index % 3]
@@ -600,7 +594,7 @@ else:
                 f"{URL_BASE_SUPABASE}{libro_id_limpio}.webp{version_cache}"
             )
             
-            # URL de respaldo apuntando a la versión original .jpg (por seguridad de transición)
+            # URL de respaldo apuntando a la versión original .jpg
             url_imagen_jpg = (
                 f"{URL_BASE_SUPABASE}{libro_id_limpio}.jpg{version_cache}"
             )
@@ -611,11 +605,11 @@ else:
             precio = float(row.get("precio", 0.0))
             precio_orig = float(row.get("precio_original", precio))
 
-            # HTML optimizado: Carga .webp de inmediato. Si falla (onerror), intenta con el .jpg. 
-            # Si ambos fallan, cae en el marcador de posición por defecto de forma asíncrona.
+            # HTML optimizado (⚡ OPTIMIZACIÓN 3: LAZY LOADING 'loading="lazy"')
+            # Descarga .webp de forma perezosa. Cae en fallback .jpg u onerror asíncrono.
             html_card = f"""
             <div class="libro-card">
-                <img src="{url_imagen_webp}" onerror="this.onerror=function(){{this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';}}; this.src='{url_imagen_jpg}';">
+                <img src="{url_imagen_webp}" loading="lazy" onerror="this.onerror=function(){{this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';}}; this.src='{url_imagen_jpg}';" alt="{titulo_seguro}">
                 <div class="info-container">
                     <h4>{titulo_seguro}</h4>
                     <p style='color: #888888; font-size: 0.9rem; margin-top: 0; margin-bottom: 2px;'>por {autor_seguro}</p>
