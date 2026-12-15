@@ -579,6 +579,7 @@ else:
     )
 
     # --- CUADRÍCULA PRINCIPAL DE LIBROS ---
+        # --- CUADRÍCULA PRINCIPAL DE LIBROS ---
     columnas = st.columns(3)
     for index, row in df_filtrado.reset_index(drop=True).iterrows():
         col = columnas[index % 3]
@@ -594,7 +595,13 @@ else:
                 except:
                     pass
 
-            url_imagen = (
+            # URL optimizada apuntando al nuevo recurso liviano .webp
+            url_imagen_webp = (
+                f"{URL_BASE_SUPABASE}{libro_id_limpio}.webp{version_cache}"
+            )
+            
+            # URL de respaldo apuntando a la versión original .jpg (por seguridad de transición)
+            url_imagen_jpg = (
                 f"{URL_BASE_SUPABASE}{libro_id_limpio}.jpg{version_cache}"
             )
 
@@ -604,9 +611,11 @@ else:
             precio = float(row.get("precio", 0.0))
             precio_orig = float(row.get("precio_original", precio))
 
+            # HTML optimizado: Carga .webp de inmediato. Si falla (onerror), intenta con el .jpg. 
+            # Si ambos fallan, cae en el marcador de posición por defecto de forma asíncrona.
             html_card = f"""
             <div class="libro-card">
-                <img src="{url_imagen}" onerror="this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';">
+                <img src="{url_imagen_webp}" onerror="this.onerror=function(){{this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';}}; this.src='{url_imagen_jpg}';">
                 <div class="info-container">
                     <h4>{titulo_seguro}</h4>
                     <p style='color: #888888; font-size: 0.9rem; margin-top: 0; margin-bottom: 2px;'>por {autor_seguro}</p>

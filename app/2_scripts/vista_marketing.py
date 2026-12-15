@@ -107,9 +107,15 @@ def cargar_libros_para_marketing():
                     portadas_existentes.add(archivo.get('name').strip())
             offset += 100
         
-        # Cruzamos y filtramos de forma segura libre de corchetes Markdown
-        df_libros = df_libros.assign(portada_esperada = df_libros.libro_id.apply(lambda idx: f"{int(float(idx))}.jpg".strip()))
+        # 🌟 CRUCE DE FORMATOS: Buscamos en primer lugar portadas .webp
+        df_libros = df_libros.assign(portada_esperada = df_libros.libro_id.apply(lambda idx: f"{int(float(idx))}.webp".strip()))
         df_libros = df_libros.assign(tiene_portada = df_libros.portada_esperada.isin(portadas_existentes))
+        
+        # 🔄 SOPORTE DE RESPALDO: Si no tiene portada .webp, caemos de forma automática a buscar si posee una portada .jpg
+        df_sin_webp = df_libros[~df_libros['tiene_portada']].copy()
+        if not df_sin_webp.empty:
+            df_libros.loc[~df_libros['tiene_portada'], 'portada_esperada'] = df_libros.loc[~df_libros['tiene_portada'], 'libro_id'].apply(lambda idx: f"{int(float(idx))}.jpg".strip())
+            df_libros.loc[~df_libros['tiene_portada'], 'tiene_portada'] = df_libros.loc[~df_libros['tiene_portada'], 'portada_esperada'].isin(portadas_existentes)
         
         df_final = df_libros.query("tiene_portada == True").copy()
         df_final = df_final.drop(columns=list(("portada_esperada", "tiene_portada")))
@@ -133,7 +139,7 @@ def mostrar_generador_marketing():
     # Cargar configuraciones guardadas o por defecto
     config_default = cargar_configuracion_marketing()
     
-    # 🌟 ROBUSTEZ: Inicializar config_diseno_final en el ámbito superior de la función
+    # ROBUSTEZ: Inicializar config_diseno_final en el ámbito superior de la función
     config_diseno_final = config_default.copy()
 
     df_libros = cargar_libros_para_marketing()
@@ -213,7 +219,6 @@ def mostrar_generador_marketing():
         pad_y = c_pad2.slider("Ajuste Alto (Padding Y):", 5, 80, int(config_default.get("header_pad_y", 20)))
 
         st.markdown("---")
-        # 🌟 MEJORA UX: Paleta de Colores en Cuadrícula 3x3 Perfecta
         st.markdown("#### 🎨 Paleta de Colores (HEX)")
         
         # Fila 1: Lienzo y Tarjetas
@@ -445,8 +450,6 @@ def mostrar_generador_marketing():
             df_filtrado = df_filtrado[df_filtrado.editorial.isin(editorial_seleccionada)].copy()
             
         # 3. FILTRO DE STOCK QUIRÚRGICO POR EDITORIAL SELECCIONADA
-        # Mantiene el libro si su editorial NO está configurada para exclusión,
-        # O si está en la lista de exclusión y tiene stock mayor a 0.
         if editoriales_excluir_sin_stock:
             df_filtrado = df_filtrado[
                 (~df_filtrado['editorial'].isin(editoriales_excluir_sin_stock)) | 
@@ -467,7 +470,6 @@ def mostrar_generador_marketing():
         else:
             libros_seleccionados = st.multiselect("O selecciona manualmente:", options=opciones_libros.keys())
 
-
     if libros_seleccionados:
         st.markdown("---")
         st.markdown("#### 2. Configuración y Generación")
@@ -485,23 +487,52 @@ def mostrar_generador_marketing():
             # Libros por página dinámico desde la configuración
             libros_por_pagina = config_diseno_final.get("libros_por_pagina", 12)
 
-            with st.spinner("Pintando hojas del catálogo... Aguarda un momento."):
-                if agrupar_por_genero:
-                    for genero, df_grupo in df_final.groupby('genero'):
-                        titulo_base = str(genero).upper() if pd.notna(genero) else "OTROS"
-                        lista_data = df_grupo.sort_values('titulo').to_dict('records')
-                        chunks = [lista_data[i:i + libros_por_pagina] for i in range(0, len(lista_data), libros_por_pagina)]
-                        for idx, chunk in enumerate(chunks):
-                            titulo_hoja = titulo_base if len(chunks) == 1 else f"{titulo_base} ({idx + 1}/{len(chunks)})"
-                            img_obj = generar_collage_marketing(chunk, URL_BASE_SUPABASE, titulo_hoja, config_diseno_final)
-                            if img_obj: st.session_state.hojas_generadas.append((titulo_hoja, img_obj))
-                else:
-                    lista_data = df_final.sort_values('titulo').to_dict('records')
+            # --- NUEVA BARRA DE PROGRESO DE GENERACIÓN ---
+            st.markdown("##### 🛠️ Generando hojas del catálogo...")
+            barra_progreso_collages = st.progress(0, text="Iniciando renderizado de plantillas...")
+
+            if agrupar_por_genero:
+                grupos = list(df_final.groupby('genero'))
+                total_grupos = len(grupos)
+                
+                # Primero, calculamos cuántos chunks totales vamos a procesar para una barra de progreso precisa
+                tareas = []
+                for genero, df_grupo in grupos:
+                    titulo_base = str(genero).upper() if pd.notna(genero) else "OTROS"
+                    lista_data = df_grupo.sort_values('titulo').to_dict('records')
                     chunks = [lista_data[i:i + libros_por_pagina] for i in range(0, len(lista_data), libros_por_pagina)]
                     for idx, chunk in enumerate(chunks):
-                        titulo_hoja = "NOVEDADES" if len(chunks) == 1 else f"NOVEDADES ({idx + 1}/{len(chunks)})"
-                        img_obj = generar_collage_marketing(chunk, URL_BASE_SUPABASE, titulo_hoja, config_diseno_final)
-                        if img_obj: st.session_state.hojas_generadas.append((titulo_hoja, img_obj))
+                        titulo_hoja = titulo_base if len(chunks) == 1 else f"{titulo_base} ({idx + 1}/{len(chunks)})"
+                        tareas.append((titulo_hoja, chunk))
+                
+                total_tareas = len(tareas)
+                for i, (titulo_hoja, chunk) in enumerate(tareas):
+                    # Actualizar barra de progreso con porcentaje e información de la hoja activa
+                    porcentaje = (i + 1) / total_tareas
+                    barra_progreso_collages.progress(porcentaje, text=f"Pintando hoja {i+1} de {total_tareas}: **{titulo_hoja}** 🎨")
+                    
+                    img_obj = generar_collage_marketing(chunk, URL_BASE_SUPABASE, titulo_hoja, config_diseno_final)
+                    if img_obj: 
+                        st.session_state.hojas_generadas.append((titulo_hoja, img_obj))
+                        
+            else:
+                lista_data = df_final.sort_values('titulo').to_dict('records')
+                chunks = [lista_data[i:i + libros_por_pagina] for i in range(0, len(lista_data), libros_por_pagina)]
+                total_chunks = len(chunks)
+                
+                for idx, chunk in enumerate(chunks):
+                    titulo_hoja = "NOVEDADES" if len(chunks) == 1 else f"NOVEDADES ({idx + 1}/{len(chunks)})"
+                    
+                    porcentaje = (idx + 1) / total_chunks
+                    barra_progreso_collages.progress(porcentaje, text=f"Pintando hoja {idx+1} de {total_chunks}: **{titulo_hoja}** 🎨")
+                    
+                    img_obj = generar_collage_marketing(chunk, URL_BASE_SUPABASE, titulo_hoja, config_diseno_final)
+                    if img_obj: 
+                        st.session_state.hojas_generadas.append((titulo_hoja, img_obj))
+
+            # Finalizar barra de progreso limpiamente
+            barra_progreso_collages.progress(1.0, text="✨ ¡Catálogo generado exitosamente!")
+            time.sleep(0.5)
 
     if 'hojas_generadas' in st.session_state and st.session_state.hojas_generadas:
         hojas = st.session_state.hojas_generadas
@@ -556,7 +587,7 @@ def mostrar_generador_marketing():
                     )
 
         # =========================================================================
-        # 📥 DESCARGA MASIVA COMPLETA (ZIP & PDF) - TRATAMIENTO SEGURO CONTRA INCIDENCIAS
+        # 📥 DESCARGA MASIVA COMPLETA (ZIP & PDF)
         # =========================================================================
         st.markdown("---")
         st.markdown("#### 📦 Descarga Masiva del Catálogo Completo")
