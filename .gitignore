@@ -2,6 +2,7 @@
 .env
 app/config/credentials.json
 .streamlit/secrets.toml
+node_modules/
 
 # --- Archivos de Datos y Reportes ---
 *.csv
@@ -25,3 +26,4 @@ __pycache__/
 
 app/emparejar_portadas.py
 scrapper/
+migrar_buckets.js
