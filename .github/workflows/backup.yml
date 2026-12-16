@@ -1,0 +1,31 @@
+name: 🔄 Sincronización de Base de Datos Alba Librería
+
+on:
+  schedule:
+    # Se ejecuta cada 6 horas (Formato Cron UTC)
+    - cron: '0 */6 * * *'
+  workflow_dispatch: # Te permite ejecutar la réplica manualmente con un botón en GitHub
+
+jobs:
+  run-replication:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: 🟢 Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20' # <-- ¡Cambiado de 'node-size' a 'node-version'!
+          cache: 'npm'
+
+      - name: 📦 Instalar dependencias
+        run: npm ci || npm install
+
+      - name: 🚀 Ejecutar script de réplica
+        env:
+          ORIGEN_SUPABASE_URL: ${{ secrets.ORIGEN_SUPABASE_URL }}
+          ORIGEN_SUPABASE_SERVICE_ROLE: ${{ secrets.ORIGEN_SUPABASE_SERVICE_ROLE }}
+          DESTINO_SUPABASE_URL: ${{ secrets.DESTINO_SUPABASE_URL }}
+          DESTINO_SUPABASE_SERVICE_ROLE: ${{ secrets.DESTINO_SUPABASE_SERVICE_ROLE }}
+        run: node full_backup.js
