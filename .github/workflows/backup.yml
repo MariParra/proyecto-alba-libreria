@@ -3,7 +3,7 @@ name: 🔄 Sincronización de Base de Datos Alba Librería
 on:
   schedule:
     # Se ejecuta cada 6 horas (Formato Cron UTC)
-    - cron: '0 */6 * * *'
+    - cron: '0 */12 * * *'
   workflow_dispatch: # Te permite ejecutar la réplica manualmente con un botón en GitHub
 
 jobs:
