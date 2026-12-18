@@ -21,7 +21,7 @@ def asegurar_fuentes():
             try:
                 print(f"Descargando fuente {nombre}...")
                 urllib.request.urlretrieve(url, ruta)
-            except Exception as e:
+            except Exception:
                 pass
 
 def asegurar_fuente_google(nombre_fuente):
@@ -95,7 +95,7 @@ def obtener_fuente(nombre_fuente, tamanio, bold=False, italic=False):
             continue
     try:
         return ImageFont.load_default(size=tamanio)
-    except:
+    except Exception:
         return ImageFont.load_default()
 
 def dividir_texto_en_lineas(texto, max_chars=14):
@@ -161,7 +161,7 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
     try:
         W, H = (1080, 1920)
         
-        # --- 🎨 CONVERSIÓN DE COLORES HEX A RGB PARA PILLOW ---
+        # --- CONVERSIÓN DE COLORES HEX A RGB PARA PILLOW ---
         BG_COLOR = hex_to_rgb(config_diseno.get("color_bg", "#FDE8F3"))
         CARD_COLOR = hex_to_rgb(config_diseno.get("color_card", "#FFFFFF"))
         SHADOW_COLOR = hex_to_rgb(config_diseno.get("color_shadow", "#F4CCD4"))
@@ -188,14 +188,14 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
         )
         font_titulo = obtener_fuente(
             config_diseno.get("font_family_books", "Montserrat"), 
-            int(config_diseno.get("tamanio_libros", 18)), # Ajustado a 18 para la retícula perfecta de 3 columnas
+            int(config_diseno.get("tamanio_libros", 18)),
             bold=True
         )
         font_precio = obtener_fuente(config_diseno.get("font_family_books", "Montserrat"), 38, bold=True)
         font_tachado = obtener_fuente(config_diseno.get("font_family_books", "Montserrat"), 26, bold=True)
         font_badge = obtener_fuente(config_diseno.get("font_family_books", "Montserrat"), 15, bold=True)
 
-        # Cargar imagen de fondo oficial
+        # --- 🖼️ CARGA DE FONDO (STRICTLY FROM SUPABASE) ---
         BG_URL = "https://mjwwljryowjehktgcmtm.supabase.co/storage/v1/object/public/grafica/base.png"
         try:
             req = urllib.request.Request(BG_URL, headers={'User-Agent': 'Mozilla/5.0'})
@@ -208,9 +208,8 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
         draw = ImageDraw.Draw(img)
 
         # 1. Cabecera dinámica de género
-        titulo_limpio = re.sub(r"\s*\(\d+[\/\-]\d+\)", "", titulo_header).strip().upper()
+        titulo_limpio = re.sub(r"\s*\*\\(\d+[\\/\\-]\d+\\)", "", titulo_header).strip().upper()
         try:
-            # Desempaquetado seguro de tuplas para evitar borrado de índices por Markdown
             x0, y0, x1, y1 = draw.textbbox((0, 0), titulo_limpio, font=font_header)
             text_w = x1 - x0
             text_h = y1 - y0
@@ -223,7 +222,6 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
             box_x2 = box_x1 + box_w
             box_y2 = box_y1 + box_h
             
-            # Sombra y Rectángulo Principal
             draw.rounded_rectangle([box_x1 + 8, box_y1 + 8, box_x2 + 8, box_y2 + 8], radius=HEADER_RECT_RADIUS, fill=SHADOW_COLOR)
             draw.rounded_rectangle([box_x1, box_y1, box_x2, box_y2], radius=HEADER_RECT_RADIUS, fill=HEADER_RECT_BG)
             
@@ -239,7 +237,7 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
         except Exception:
             pass
 
-        # --- 📐 RETÍCULA ADAPTATIVA INTELIGENTE CORREGIDA ---
+        # --- 📐 RETÍCULA ADAPTATIVA ---
         n_libros = len(lista_libros_chunk)
         
         if n_libros == 1:
@@ -275,11 +273,11 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
             y_img_offset = 20
             y_titulo_offset = 245
             y_precios_offset = 295
-        else: # 12 libros por página
+        else:
             cols = 3
             start_y = 180
             cell_w = 313
-            cell_h = 385  # Modificado dinámicamente de 420 a 385 para evitar el desajuste vertical
+            cell_h = 385
             x_margin = 35
             y_margin = 25
             img_height = 200
@@ -295,7 +293,6 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
             row_idx = i // cols
             col_idx = i % cols
 
-            # Centrado dinámico si la fila tiene espacio sobrante (symmetrización)
             elementos_en_esta_fila = min(cols, n_libros - row_idx * cols)
             ancho_ocupado_fila = elementos_en_esta_fila * cell_w + (elementos_en_esta_fila - 1) * x_margin
             x_inicio_centrado = (W - ancho_ocupado_fila) / 2
@@ -312,24 +309,40 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
             y_img = y_card + y_img_offset
             portada_cargada = False
 
-            # Intentamos descargar primero la versión óptima en .webp y luego en .jpg como plan de respaldo
-            for ext in [".webp", ".jpg"]:
+            # --- 🚀 DESCARGA INTELIGENTE DE IMAGEN DESDE B2 FIRMADA ---
+            url_portada_firmada = libro.get("url_firmada_b2")
+            
+            if url_portada_firmada:
                 try:
-                    url_portada = f"{url_base_supabase}{libro['libro_id']}{ext}"
-                    response = requests.get(url_portada, stream=True, timeout=5)
+                    response = requests.get(url_portada_firmada, stream=True, timeout=5)
                     response.raise_for_status()
                     portada_img = Image.open(response.raw).convert("RGBA")
-
+                    
                     portada_img.thumbnail((int(cell_w - 24), img_height))
                     x_img = x_card + (cell_w - portada_img.width) / 2
-
                     img.paste(portada_img, (int(x_img), int(y_img)), portada_img)
                     portada_cargada = True
-                    break  # Si carga con éxito, rompemos el bucle de formatos
-                except Exception:
-                    continue  # Si falla el .webp, intenta con el .jpg
+                except Exception as e:
+                    print(f"[COLLAGE] Fallo descarga desde URL B2 para libro {libro.get('libro_id')}: {e}")
 
-            # Si ambos formatos fallan, dibujamos el rectángulo de marcador de posición (placeholder)
+            # Fallback secundario a Supabase
+            if not portada_cargada and url_base_supabase:
+                for ext in [".webp", ".jpg"]:
+                    try:
+                        url_portada_antigua = f"{url_base_supabase}{libro['libro_id']}{ext}"
+                        response = requests.get(url_portada_antigua, stream=True, timeout=5)
+                        response.raise_for_status()
+                        portada_img = Image.open(response.raw).convert("RGBA")
+
+                        portada_img.thumbnail((int(cell_w - 24), img_height))
+                        x_img = x_card + (cell_w - portada_img.width) / 2
+
+                        img.paste(portada_img, (int(x_img), int(y_img)), portada_img)
+                        portada_cargada = True
+                        break
+                    except Exception:
+                        continue
+
             if not portada_cargada:
                 draw.rectangle([x_card + 24, y_img, x_card + cell_w - 24, y_img + img_height], fill=(245, 238, 241))
 
@@ -349,8 +362,6 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
                     pass
 
             max_c = 18 if n_libros > 4 else 26
-            
-            # Protección de título nulo
             titulo_libro = str(libro.get('titulo', 'Sin Título') or 'Sin Título').upper()
             lineas_titulo = dividir_texto_en_lineas(titulo_libro, max_chars=max_c)
             
@@ -365,8 +376,6 @@ def generar_collage_marketing(lista_libros_chunk, url_base_supabase, titulo_head
                     pass
 
             precio_float = float(libro.get('precio', 0.0) or 0.0)
-            
-            # 🌟 SOLUCIÓN ROBUSTA: EVITA LA CAÍDA POR PRECIO ORIGINAL NULO (float(None))
             precio_orig_val = libro.get('precio_original')
             if precio_orig_val is not None and str(precio_orig_val).strip() != '' and str(precio_orig_val).lower() != 'none':
                 try:
