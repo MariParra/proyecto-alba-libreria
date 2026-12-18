@@ -19,7 +19,7 @@ st.set_page_config(
 # --- CONFIGURACIÓN DE BACKBLAZE B2 DESDE SECRETS ---
 B2_KEY_ID = st.secrets.get("backblaze", {}).get("key_id") or os.getenv("B2_KEY_ID")
 B2_APPLICATION_KEY = st.secrets.get("backblaze", {}).get("application_key") or os.getenv("B2_APPLICATION_KEY")
-B2_ENDPOINT = st.secrets.get("backblaze", {}).get("endpoint") or "https://s3.us-east-005.backblazeb2.com"
+B2_ENDPOINT = st.secrets.get("backblaze", {}).get("endpoint") or "https://s3.us-east-005.back2.com"
 B2_BUCKET_NAME = st.secrets.get("backblaze", {}).get("bucket_name") or "alba-libreria-portadas"
 
 @st.cache_data(ttl=300)  # Caché de firmas por 5 minutos para máxima velocidad
@@ -129,7 +129,7 @@ st.markdown(
         .libro-card:hover img { transform: scale(1.03); }
         .libro-card h4 {
             font-family: 'Lato', sans-serif !important; color: #333333; font-weight: 700; font-size: 1.05rem;
-            line-height: 1.3; margin-top: 10px; margin-bottom: 5px; 
+            line-height: 1.3; margin-top: 5px; margin-bottom: 5px; 
             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
             min-height: 3.9em; 
         }
@@ -628,11 +628,12 @@ else:
             precio_orig = float(row.get("precio_original", precio))
 
             # HTML optimizado (⚡ OPTIMIZACIÓN: LAZY LOADING 'loading="lazy"')
-            # Descarga el .webp firmado por Backblaze. Si falla, el onerror cargará el .jpg firmado de respaldo de B2.
+            # Incluye ID en tamaño discreto en la parte superior izquierda de la tarjeta.
             html_card = f"""
             <div class="libro-card">
                 <img src="{url_imagen_webp or ''}" loading="lazy" onerror="this.onerror=function(){{this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';}}; this.src='{url_imagen_jpg or ''}';" alt="{titulo_seguro}">
                 <div class="info-container">
+                    <span style="color: #cccccc; font-size: 0.72rem; text-align: left; display: block; margin-top: -5px; margin-bottom: 5px;">ID: {libro_id_limpio}</span>
                     <h4>{titulo_seguro}</h4>
                     <p style='color: #888888; font-size: 0.9rem; margin-top: 0; margin-bottom: 2px;'>por {autor_seguro}</p>
                     <p style='color: #b38dac; font-size: 0.85rem; font-weight: 600; margin-top: 0; margin-bottom: 15px;'>Editorial: {editorial_segura}</p>
