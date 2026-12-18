@@ -9,6 +9,7 @@ import boto3
 from utilidades import limpiar_texto_para_busqueda
 from generador_collage import generar_collage_marketing
 import time
+from botocore.config import Config
 
 # --- CONFIGURACIÓN DE BACKBLAZE B2 ---
 B2_KEY_ID = st.secrets.get("backblaze", {}).get("key_id") or os.getenv("B2_KEY_ID")
@@ -20,12 +21,13 @@ B2_BUCKET_NAME = st.secrets.get("backblaze", {}).get("bucket_name") or "alba-lib
 CONFIG_FILE = "assets/default_marketing_config.json"
 
 def get_b2_client():
-    """Inicializa y retorna el cliente boto3 para Backblaze B2"""
+    """Inicializa y retorna el cliente boto3 para Backblaze B2 forzando firma v4"""
     return boto3.client(
         service_name='s3',
         endpoint_url=B2_ENDPOINT,
         aws_access_key_id=B2_KEY_ID,
-        aws_secret_access_key=B2_APPLICATION_KEY
+        aws_secret_access_key=B2_APPLICATION_KEY,
+        config=Config(signature_version='s3v4') 
     )
 
 def generar_url_firmada_b2(nombre_archivo, expiracion_segundos=3600):
