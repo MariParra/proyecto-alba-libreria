@@ -7,9 +7,9 @@ from datetime import datetime
 @st.cache_data(ttl=1800) 
 def obtener_libros_publicables():
     """
-    Filtro Maestro: Obtiene libros visibles, con precio > 0 y con portada en el bucket.
-    Versión blindada contra el límite de 1000 registros, caracteres invisibles, descuentos expirados,
-    y optimizada para soportar portadas livianas en formato WebP con respaldo JPG.
+    Filtro Maestro: Obtiene libros visibles, con precio > 0 y con portada marcada en Base de Datos.
+    Versión blindada de alto rendimiento que confía en el campo portada_last_updated para evitar
+    consultas lentas y costosas de API a los buckets de almacenamiento.
     """
     try:
         conn = get_db_connection()
@@ -38,7 +38,7 @@ def obtener_libros_publicables():
             
         df_libros = pd.DataFrame(all_books)
 
-        # 🌟 LÓGICA DE AUTOCORRECCIÓN DE DESCUENTOS EXPIRADOS (EVITA EL BUG EN EL CATÁLOGO PÚBLICO)
+        # 🌟 LÓGICA DE AUTOCORRECCIÓN DE DESCUENTOS EXPIRADOS
         hoy = pd.Timestamp(datetime.now().date())
         
         if 'precio' in df_libros.columns:
@@ -78,39 +78,20 @@ def obtener_libros_publicables():
                 except Exception as ex_db:
                     print(f"Error al restaurar precios expirados en cache_utils: {ex_db}")
 
-        # 2. Portadas en el bucket (con paginación y limpieza .strip())
-        portadas_existentes = set()
-        offset = 0
-        while True:
-            try:
-                bloque = conn.storage.from_("portadas").list(path="", search_options={"limit": 100, "offset": offset})
-            except TypeError:
-                bloque = conn.storage.from_("portadas").list(path="", options={"limit": 100, "offset": offset})
-            
-            if not bloque:
-                break
-            
-            for archivo in bloque:
-                if archivo['name'] is not None:
-                    portadas_existentes.add(archivo['name'].strip())
-            
-            offset += 100
-        
-        # 3. 🌟 FILTRADO MULTI-FORMATO OPTIMIZADO (Acepta WebP y JPG)
-        df_libros['portada_esperada_webp'] = df_libros['libro_id'].apply(lambda id: f"{int(id)}.webp".strip())
-        df_libros['portada_esperada_jpg'] = df_libros['libro_id'].apply(lambda id: f"{int(id)}.jpg".strip())
-        
-        df_libros['tiene_portada'] = (
-            df_libros['portada_esperada_webp'].isin(portadas_existentes) | 
-            df_libros['portada_esperada_jpg'].isin(portadas_existentes)
-        )
-        
-        df_final = df_libros[df_libros['tiene_portada'] == True].copy()
-        
-        # Limpieza de columnas auxiliares
-        columnas_a_borrar = ['portada_esperada_webp', 'portada_esperada_jpg', 'tiene_portada']
-        if 'f_ini_dt' in df_final.columns:
-            columnas_a_borrar.extend(['f_ini_dt', 'f_fin_dt'])
+        # 2. 🌟 FILTRADO DE SEGURIDAD EXCLUSIVO: 
+        # Confiamos de forma exclusiva en 'portada_last_updated' para saber si tiene portada en B2
+        if 'portada_last_updated' in df_libros.columns:
+            df_final = df_libros[
+                df_libros['portada_last_updated'].notna() & 
+                (df_libros['portada_last_updated'].astype(str).str.strip() != "") &
+                (df_libros['portada_last_updated'].astype(str).str.lower() != "none") &
+                (df_libros['portada_last_updated'].astype(str).str.lower() != "null")
+            ].copy()
+        else:
+            df_final = df_libros.copy()
+
+        # Limpieza de columnas auxiliares de fechas de descuento
+        columnas_a_borrar = ['f_ini_dt', 'f_fin_dt']
         df_final.drop(columns=columnas_a_borrar, inplace=True, errors='ignore')
         
         return df_final
