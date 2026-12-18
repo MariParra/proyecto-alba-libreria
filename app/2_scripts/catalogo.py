@@ -4,6 +4,9 @@ import time
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+import boto3
+from botocore.config import Config
+import os
 from cache_utils import obtener_libros_publicables
 
 # --- 1. CONFIGURACIÓN DE PÁGINA (SIEMPRE PRIMERO) ---
@@ -12,6 +15,32 @@ st.set_page_config(
     page_icon="https://mjwwljryowjehktgcmtm.supabase.co/storage/v1/object/public/grafica/libro-abierto.png",
     layout="wide",
 )
+
+# --- CONFIGURACIÓN DE BACKBLAZE B2 DESDE SECRETS ---
+B2_KEY_ID = st.secrets.get("backblaze", {}).get("key_id") or os.getenv("B2_KEY_ID")
+B2_APPLICATION_KEY = st.secrets.get("backblaze", {}).get("application_key") or os.getenv("B2_APPLICATION_KEY")
+B2_ENDPOINT = st.secrets.get("backblaze", {}).get("endpoint") or "https://s3.us-east-005.backblazeb2.com"
+B2_BUCKET_NAME = st.secrets.get("backblaze", {}).get("bucket_name") or "alba-libreria-portadas"
+
+@st.cache_data(ttl=300)  # Caché de firmas por 5 minutos para máxima velocidad
+def generar_url_firmada_catalogo(nombre_archivo):
+    """Genera una URL firmada segura S3v4 para que el navegador descargue directo desde B2"""
+    try:
+        b2 = boto3.client(
+            service_name='s3',
+            endpoint_url=B2_ENDPOINT,
+            aws_access_key_id=B2_KEY_ID,
+            aws_secret_access_key=B2_APPLICATION_KEY,
+            config=Config(signature_version='s3v4')
+        )
+        url = b2.generate_presigned_url(
+            'get_object',
+            Params={'Bucket': B2_BUCKET_NAME, 'Key': nombre_archivo},
+            ExpiresIn=3600
+        )
+        return url
+    except Exception:
+        return None
 
 # --- PUERTA SECRETA PARA ADMINISTRADORES ---
 if st.query_params.get("admin") == "limpiar":
@@ -24,7 +53,6 @@ if st.query_params.get("admin") == "limpiar":
 # ====================================================
 try:
     NUMERO_WHATSAPP = st.secrets["catalogo_publico"]["whatsapp_numero"]
-    URL_BASE_SUPABASE = st.secrets["catalogo_publico"]["supabase_portadas_url"]
 except KeyError:
     st.error("🚨 Error de configuración: Faltan claves en secrets.toml.")
     st.stop()
@@ -580,24 +608,9 @@ else:
         with col:
             libro_id_limpio = str(int(float(row.get("libro_id", 0))))
 
-            timestamp_str = row.get("portada_last_updated", "")
-            version_cache = ""
-            if timestamp_str and not pd.isna(timestamp_str):
-                try:
-                    dt_obj = pd.to_datetime(timestamp_str)
-                    version_cache = f"?v={int(dt_obj.timestamp())}"
-                except:
-                    pass
-
-            # URL optimizada apuntando al nuevo recurso liviano .webp
-            url_imagen_webp = (
-                f"{URL_BASE_SUPABASE}{libro_id_limpio}.webp{version_cache}"
-            )
-            
-            # URL de respaldo apuntando a la versión original .jpg
-            url_imagen_jpg = (
-                f"{URL_BASE_SUPABASE}{libro_id_limpio}.jpg{version_cache}"
-            )
+            # --- GENERAR URLs FIRMADAS AL VUELO DESDE BACKBLAZE B2 (CON FIRMA s3v4) ---
+            url_imagen_webp = generar_url_firmada_catalogo(f"{libro_id_limpio}.webp")
+            url_imagen_jpg = generar_url_firmada_catalogo(f"{libro_id_limpio}.jpg")
 
             titulo_seguro = row.get("titulo", "Sin título")
             autor_seguro = row.get("autor", "Desconocido")
@@ -605,11 +618,11 @@ else:
             precio = float(row.get("precio", 0.0))
             precio_orig = float(row.get("precio_original", precio))
 
-            # HTML optimizado (⚡ OPTIMIZACIÓN 3: LAZY LOADING 'loading="lazy"')
-            # Descarga .webp de forma perezosa. Cae en fallback .jpg u onerror asíncrono.
+            # HTML optimizado (⚡ OPTIMIZACIÓN: LAZY LOADING 'loading="lazy"')
+            # Descarga el .webp firmado por Backblaze. Si falla, el onerror cargará el .jpg firmado de respaldo de B2.
             html_card = f"""
             <div class="libro-card">
-                <img src="{url_imagen_webp}" loading="lazy" onerror="this.onerror=function(){{this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';}}; this.src='{url_imagen_jpg}';" alt="{titulo_seguro}">
+                <img src="{url_imagen_webp or ''}" loading="lazy" onerror="this.onerror=function(){{this.onerror=null; this.src='https://via.placeholder.com/250x350?text=Sin+Portada';}}; this.src='{url_imagen_jpg or ''}';" alt="{titulo_seguro}">
                 <div class="info-container">
                     <h4>{titulo_seguro}</h4>
                     <p style='color: #888888; font-size: 0.9rem; margin-top: 0; margin-bottom: 2px;'>por {autor_seguro}</p>
