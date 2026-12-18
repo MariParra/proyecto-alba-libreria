@@ -546,6 +546,15 @@ elif seccion_actual == "tapa-dura":
 # =====================================================================
 df_filtrado = df_base.copy()
 
+# 🌟 FILTRO DE SEGURIDAD EXCLUSIVO: Solo mostrar libros con portadas registradas
+if "portada_last_updated" in df_filtrado.columns:
+    df_filtrado = df_filtrado[
+        df_filtrado["portada_last_updated"].notna() & 
+        (df_filtrado["portada_last_updated"].astype(str).str.strip() != "") &
+        (df_filtrado["portada_last_updated"].astype(str).str.lower() != "none") &
+        (df_filtrado["portada_last_updated"].astype(str).str.lower() != "null")
+    ].copy()
+
 if busqueda_texto:
     texto_limpio = busqueda_texto.strip().lower()
     df_filtrado = df_filtrado[
