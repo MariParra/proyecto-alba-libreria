@@ -27,3 +27,6 @@ __pycache__/
 app/emparejar_portadas.py
 scrapper/
 migrar_buckets.js
+migrar_a_b2.py
+portadas_descargadas
+descargar_local.py
