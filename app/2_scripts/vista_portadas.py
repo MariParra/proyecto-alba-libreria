@@ -6,6 +6,7 @@ import time
 import boto3
 from PIL import Image
 from utilidades import get_db_connection, log_error, limpiar_texto_para_busqueda
+from botocore.config import Config
 
 # --- CONFIGURACIÓN DE BACKBLAZE B2 DESDE ST.SECRETS ---
 # Asegúrate de agregar estas variables en los secretos de Streamlit (Secrets) o tu archivo .env
@@ -15,12 +16,13 @@ B2_ENDPOINT = st.secrets.get("backblaze", {}).get("endpoint") or "https://s3.us-
 B2_BUCKET_NAME = st.secrets.get("backblaze", {}).get("bucket_name") or "alba-libreria-portadas"
 
 def get_b2_client():
-    """Inicializa y retorna el cliente boto3 para Backblaze B2"""
+    """Inicializa y retorna el cliente boto3 para Backblaze B2 forzando firma v4"""
     return boto3.client(
         service_name='s3',
         endpoint_url=B2_ENDPOINT,
         aws_access_key_id=B2_KEY_ID,
-        aws_secret_access_key=B2_APPLICATION_KEY
+        aws_secret_access_key=B2_APPLICATION_KEY,
+        config=Config(signature_version='s3v4')
     )
 
 def generar_url_firmada_b2(nombre_archivo, expiracion_segundos=3600):
