@@ -5,12 +5,41 @@ import json
 import os
 import base64
 import zipfile
+import boto3
 from utilidades import limpiar_texto_para_busqueda
 from generador_collage import generar_collage_marketing
 import time
 
+# --- CONFIGURACIÓN DE BACKBLAZE B2 DESDE ST.SECRETS ---
+B2_KEY_ID = st.secrets.get("backblaze", {}).get("key_id") or os.getenv("B2_KEY_ID")
+B2_APPLICATION_KEY = st.secrets.get("backblaze", {}).get("application_key") or os.getenv("B2_APPLICATION_KEY")
+B2_ENDPOINT = st.secrets.get("backblaze", {}).get("endpoint") or "https://s3.us-east-005.backblazeb2.com"
+B2_BUCKET_NAME = st.secrets.get("backblaze", {}).get("bucket_name") or "alba-libreria-portadas"
+
 # Ruta física para la persistencia del archivo de configuración JSON
 CONFIG_FILE = "assets/default_marketing_config.json"
+
+def get_b2_client():
+    """Inicializa y retorna el cliente boto3 para Backblaze B2"""
+    return boto3.client(
+        service_name='s3',
+        endpoint_url=B2_ENDPOINT,
+        aws_access_key_id=B2_KEY_ID,
+        aws_secret_access_key=B2_APPLICATION_KEY
+    )
+
+def generar_url_firmada_b2(nombre_archivo, expiracion_segundos=3600):
+    """Genera una URL firmada temporal para visualizar de forma segura archivos en el bucket privado de B2"""
+    try:
+        b2 = get_b2_client()
+        url = b2.generate_presigned_url(
+            'get_object',
+            Params={'Bucket': B2_BUCKET_NAME, 'Key': nombre_archivo},
+            ExpiresIn=expiracion_segundos
+        )
+        return url
+    except Exception:
+        return None
 
 def cargar_configuracion_marketing():
     """Carga los valores por defecto del archivo JSON si existe."""
@@ -54,13 +83,13 @@ def guardar_configuracion_marketing(config):
         with open(CONFIG_FILE, "w") as f:
             json.dump(config, f, indent=4)
         return True
-    except Exception as e:
+    except Exception:
         return False
 
 @st.cache_data(ttl=60)
 def cargar_libros_para_marketing():
     """
-    Filtro Maestro (Requisito 1): Carga libros visibles, con precio > 0 y con portada en Supabase.
+    Filtro Maestro: Carga libros visibles, con precio > 0 y con portada en Backblaze B2.
     Bypass seguro de 1000 registros ordenando obligatoriamente por la clave primaria: libro_id.
     """
     from utilidades import get_db_connection
@@ -90,61 +119,52 @@ def cargar_libros_para_marketing():
             
         df_libros = pd.DataFrame(all_books)
 
-        # Carga física y paginada de portadas existentes en el Storage
+        # --- ESCANEO DE PORTADAS DIRECTO EN BACKBLAZE B2 ---
         portadas_existentes = set()
-        offset = 0
-        while True:
-            try:
-                bloque = conn.storage.from_("portadas").list(path="", search_options={"limit": 100, "offset": offset})
-            except TypeError:
-                bloque = conn.storage.from_("portadas").list(path="", options={"limit": 100, "offset": offset})
-            
-            if not bloque:
-                break
-            
-            for archivo in bloque:
-                if archivo.get('name') is not None:
-                    portadas_existentes.add(archivo.get('name').strip())
-            offset += 100
+        try:
+            b2_client = get_b2_client()
+            paginator = b2_client.get_paginator('list_objects_v2')
+            for page in paginator.paginate(Bucket=B2_BUCKET_NAME):
+                if 'Contents' in page:
+                    for obj in page['Contents']:
+                        portadas_existentes.add(obj['Key'].strip())
+        except Exception as e:
+            st.warning(f"No se pudo consultar Backblaze B2, usando lista vacía: {e}")
         
-        # 🌟 CRUCE DE FORMATOS: Buscamos en primer lugar portadas .webp
+        # Cruzamos los formatos priorizando WebP
         df_libros = df_libros.assign(portada_esperada = df_libros.libro_id.apply(lambda idx: f"{int(float(idx))}.webp".strip()))
         df_libros = df_libros.assign(tiene_portada = df_libros.portada_esperada.isin(portadas_existentes))
         
-        # 🔄 SOPORTE DE RESPALDO: Si no tiene portada .webp, caemos de forma automática a buscar si posee una portada .jpg
+        # Soporte de respaldo a JPG
         df_sin_webp = df_libros[~df_libros['tiene_portada']].copy()
         if not df_sin_webp.empty:
             df_libros.loc[~df_libros['tiene_portada'], 'portada_esperada'] = df_libros.loc[~df_libros['tiene_portada'], 'libro_id'].apply(lambda idx: f"{int(float(idx))}.jpg".strip())
             df_libros.loc[~df_libros['tiene_portada'], 'tiene_portada'] = df_libros.loc[~df_libros['tiene_portada'], 'portada_esperada'].isin(portadas_existentes)
         
         df_final = df_libros.query("tiene_portada == True").copy()
-        df_final = df_final.drop(columns=list(("portada_esperada", "tiene_portada")))
+        
+        # Conservamos el nombre de archivo real que se verificó que sí existe en B2
+        # (Esto es crucial para que el generador de collage sepa el nombre exacto del objeto)
+        df_final = df_final.rename(columns={"portada_esperada": "portada_b2"})
+        df_final = df_final.drop(columns=["tiene_portada"])
         df_final.loc[:, 'precio'] = pd.to_numeric(df_final.precio, errors='coerce').fillna(0)
         df_final.loc[:, 'libro_id'] = df_final.libro_id.astype(str)
         
         return df_final
-    except Exception as e:
+    except Exception:
         return pd.DataFrame()
 
 def mostrar_generador_marketing():
     st.title("🎨 Generador de Catálogos Masivos")
-    st.info("Genera imágenes personalizadas para tus Stories de Redes Sociales.")
-
-    try:
-        URL_BASE_SUPABASE = st.secrets.get("catalogo_publico", {}).get("supabase_portadas_url")
-    except KeyError:
-        st.error("🚨 Falta la clave 'supabase_portadas_url' en secrets.toml.")
-        st.stop()
+    st.info("Genera imágenes personalizadas para tus Stories de Redes Sociales consumiendo de tu bucket seguro de Backblaze B2.")
 
     # Cargar configuraciones guardadas o por defecto
     config_default = cargar_configuracion_marketing()
-    
-    # ROBUSTEZ: Inicializar config_diseno_final en el ámbito superior de la función
     config_diseno_final = config_default.copy()
 
     df_libros = cargar_libros_para_marketing()
     if df_libros.empty:
-        st.warning("No hay libros en el catálogo que cumplan las condiciones para marketing (visibles, con precio y con portada cargada).")
+        st.warning("No hay libros en el catálogo que cumplan las condiciones para marketing (visibles, con precio y con portada cargada en Backblaze B2).")
         return
 
     # =========================================================================
@@ -162,12 +182,10 @@ def mostrar_generador_marketing():
         st.markdown("---")
         st.markdown("#### 🔠 Tipografías y Textos (Google Fonts)")
         
-        # Checkbox interactivo de ayuda de fuentes Google
         mostrar_ayuda_fuentes = st.checkbox("ℹ️ Mostrar ayuda de fuentes Google Fonts", value=False)
         if mostrar_ayuda_fuentes:
             st.info(
-                "Las fuentes personalizables provienen del catálogo oficial de Google Fonts. "
-                "Puedes revisar y buscar tipografías soportadas aquí: "
+                "Las fuentes personalizables provienen del catálogo oficial de Google Fonts: "
                 "https://fonts.google.com/?preview.script=Latn"
             )
             
@@ -221,19 +239,16 @@ def mostrar_generador_marketing():
         st.markdown("---")
         st.markdown("#### 🎨 Paleta de Colores (HEX)")
         
-        # Fila 1: Lienzo y Tarjetas
         cc1, cc2, cc3 = st.columns(3)
         c_bg = cc1.color_picker("Fondo del Collage", value=config_default.get("color_bg", "#FDE8F3"))
         c_card = cc2.color_picker("Fondo de Tarjetas", value=config_default.get("color_card", "#FFFFFF"))
         c_shadow = cc3.color_picker("Sombra de Tarjetas", value=config_default.get("color_shadow", "#F4CCD4"))
         
-        # Fila 2: Letras Principales
         cc4, cc5, cc6 = st.columns(3)
         c_primary_header = cc4.color_picker("Texto del Género", value=config_default.get("color_primary_header", "#7C0C3F"))
         c_primary_books = cc5.color_picker("Texto de Títulos", value=config_default.get("color_primary_books", "#7C0C3F"))
         c_accent = cc6.color_picker("Precio de Oferta", value=config_default.get("color_accent", "#DB2777"))
         
-        # Fila 3: Precios Tachados y Etiquetas
         cc7, cc8, cc9 = st.columns(3)
         c_muted = cc7.color_picker("Precio Tachado", value=config_default.get("color_muted", "#BA96A5"))
         c_badge_bg = cc8.color_picker("Fondo de Etiqueta", value=config_default.get("color_badge_bg", "#DB2777"))
@@ -264,12 +279,9 @@ def mostrar_generador_marketing():
             "libros_por_pagina": libros_por_pag
         })
 
-        # =========================================================================
-        # 🌟 PREVISUALIZADOR PREMIUM EN TIEMPO REAL (DISEÑO ALINEADO 3x3)
-        # =========================================================================
         st.markdown("---")
         st.markdown("#### 👁️ Previsualización del Diseño en Tiempo Real")
-        st.caption("Esta tarjeta simula en vivo cómo se renderizarán el género y los libros en tus collages finales.")
+        st.caption("Esta tarjeta simula en vivo cómo se verán tus plantillas.")
         
         import_font_h = font_h_sel.replace(" ", "+")
         import_font_b = font_b_sel.replace(" ", "+")
@@ -380,26 +392,26 @@ def mostrar_generador_marketing():
                 st.error("❌ No se pudieron guardar los ajustes.")
 
     # =========================================================================
-    # 🖼️ CARGA DE ARCHIVO PARA IMAGEN DE FONDO SUPABASE
+    # 🖼️ CARGA DE ARCHIVO PARA IMAGEN DE FONDO EN BACKBLAZE B2
     # =========================================================================
-    with st.expander("🖼️ Cargar y Cambiar Imagen de Fondo Oficial (Supabase base.png)", expanded=False):
-        st.info("Subir una nueva imagen de fondo (idealmente 1080x1920) sobreescribirá la plantilla de Alba Librería en tiempo real.")
+    with st.expander("🖼️ Cargar y Cambiar Imagen de Fondo Oficial (Backblaze base.png)", expanded=False):
+        st.info("Subir una nueva imagen de fondo (idealmente 1080x1920) sobreescribirá la plantilla de Alba Librería en Backblaze B2.")
         img_fondo_subida = st.file_uploader("Sube tu archivo de fondo (PNG recomendado):", type=["png", "jpg", "jpeg"])
         
         if img_fondo_subida is not None:
-            if st.button("🚀 Subir e Inyectar en Supabase", type="primary", use_container_width=True):
-                with st.spinner("Subiendo imagen de fondo y sobrescribiendo plantilla..."):
+            if st.button("🚀 Subir e Inyectar en Backblaze B2", type="primary", use_container_width=True):
+                with st.spinner("Subiendo imagen de fondo y sobrescribiendo plantilla en B2..."):
                     try:
-                        from utilidades import get_db_connection
-                        conn = get_db_connection()
+                        b2_client = get_b2_client()
                         img_bytes = img_fondo_subida.getvalue()
                         
-                        conn.storage.from_("grafica").upload(
-                            path="base.png",
-                            file=img_bytes,
-                            file_options={"cache-control": "3600", "upsert": "true"}
+                        b2_client.put_object(
+                            Bucket=B2_BUCKET_NAME,
+                            Key="base.png",
+                            Body=img_bytes,
+                            ContentType="image/png"
                         )
-                        st.success("🎉 ¡Fondo oficial actualizado con éxito en Supabase!")
+                        st.success("🎉 ¡Fondo oficial actualizado con éxito en Backblaze B2!")
                         time.sleep(1.5)
                         st.rerun()
                     except Exception as e:
@@ -411,7 +423,6 @@ def mostrar_generador_marketing():
     with st.container(border=True):
         st.markdown("#### 1. Filtra y Selecciona")
         
-        # Filtros en columnas simétricas y ordenadas
         c_filt1, c_filt2 = st.columns(2)
         
         with c_filt1:
@@ -419,7 +430,6 @@ def mostrar_generador_marketing():
             genero_seleccionado = st.selectbox("Filtrar por Género (opcional):", ["Todos"] + generos_disponibles)
             
         with c_filt2:
-            # Obtener y ordenar editoriales reales de los datos de Supabase
             editoriales_disponibles = []
             if 'editorial' in df_libros.columns:
                 editoriales_disponibles = sorted(list(df_libros.editorial.dropna().unique()))
@@ -428,35 +438,28 @@ def mostrar_generador_marketing():
                 options=editoriales_disponibles
             )
             
-        # Determinar el universo de editoriales activas para configurar el stock selectivo
         editoriales_para_configurar = editorial_seleccionada if editorial_seleccionada else editoriales_disponibles
         
-        # Multiselect dinámico para definir la regla de exclusión de stock por editorial
         editoriales_excluir_sin_stock = st.multiselect(
             "🛡️ Selecciona las editoriales donde deseas EXCLUIR libros sin stock (solo mostrar con stock > 0):",
             options=editoriales_para_configurar,
             placeholder="Ej: Marca ZIG ZAG para que de ella aparezcan solo libros con stock"
         )
 
-        # Aplicamos los filtros de forma secuencial y segura sobre una copia
         df_filtrado = df_libros.copy()
         
-        # 1. Filtro por Género
         if genero_seleccionado != "Todos":
             df_filtrado = df_filtrado.query(f"genero == '{genero_seleccionado}'").copy()
             
-        # 2. Filtro de Editorial General (si seleccionó alguna en el multiselect principal)
         if editorial_seleccionada:
             df_filtrado = df_filtrado[df_filtrado.editorial.isin(editorial_seleccionada)].copy()
             
-        # 3. FILTRO DE STOCK QUIRÚRGICO POR EDITORIAL SELECCIONADA
         if editoriales_excluir_sin_stock:
             df_filtrado = df_filtrado[
                 (~df_filtrado['editorial'].isin(editoriales_excluir_sin_stock)) | 
                 (df_filtrado['editorial'].isin(editoriales_excluir_sin_stock) & (df_filtrado['stock'] > 0))
             ].copy()
 
-        # Generar etiquetas informativas en el selector de libros
         df_filtrado = df_filtrado.assign(
             label_selectbox = df_filtrado.apply(lambda x: f"{x.titulo} (Sin Stock)" if int(x.get("stock", 0)) <= 0 else x.titulo, axis=1)
         )
@@ -484,10 +487,8 @@ def mostrar_generador_marketing():
             df_final = df_libros.query(f"libro_id in {tuple(ids_seleccionados)}").copy() if len(ids_seleccionados) > 1 else df_libros.query(f"libro_id == '{ids_seleccionados[0]}'").copy()
             st.session_state.hojas_generadas = []
 
-            # Libros por página dinámico desde la configuración
             libros_por_pagina = config_diseno_final.get("libros_por_pagina", 12)
 
-            # --- NUEVA BARRA DE PROGRESO DE GENERACIÓN ---
             st.markdown("##### 🛠️ Generando hojas del catálogo...")
             barra_progreso_collages = st.progress(0, text="Iniciando renderizado de plantillas...")
 
@@ -495,7 +496,6 @@ def mostrar_generador_marketing():
                 grupos = list(df_final.groupby('genero'))
                 total_grupos = len(grupos)
                 
-                # Primero, calculamos cuántos chunks totales vamos a procesar para una barra de progreso precisa
                 tareas = []
                 for genero, df_grupo in grupos:
                     titulo_base = str(genero).upper() if pd.notna(genero) else "OTROS"
@@ -507,11 +507,17 @@ def mostrar_generador_marketing():
                 
                 total_tareas = len(tareas)
                 for i, (titulo_hoja, chunk) in enumerate(tareas):
-                    # Actualizar barra de progreso con porcentaje e información de la hoja activa
                     porcentaje = (i + 1) / total_tareas
                     barra_progreso_collages.progress(porcentaje, text=f"Pintando hoja {i+1} de {total_tareas}: **{titulo_hoja}** 🎨")
                     
-                    img_obj = generar_collage_marketing(chunk, URL_BASE_SUPABASE, titulo_hoja, config_diseno_final)
+                    # --- GENERAR URLs FIRMADAS AL VUELO PARA CADA LIBRO EN EL CHUNK ---
+                    for libro in chunk:
+                        # Obtenemos el nombre real de archivo que se detectó en B2 (guardado en el DataFrame)
+                        nombre_portada_b2 = libro.get("portada_b2") or f"{libro['libro_id']}.webp"
+                        libro["url_firmada_b2"] = generar_url_firmada_b2(nombre_portada_b2)
+                    
+                    # Pasamos la lista con las URLs firmadas al generador de collages
+                    img_obj = generar_collage_marketing(chunk, "", titulo_hoja, config_diseno_final)
                     if img_obj: 
                         st.session_state.hojas_generadas.append((titulo_hoja, img_obj))
                         
@@ -526,11 +532,15 @@ def mostrar_generador_marketing():
                     porcentaje = (idx + 1) / total_chunks
                     barra_progreso_collages.progress(porcentaje, text=f"Pintando hoja {idx+1} de {total_chunks}: **{titulo_hoja}** 🎨")
                     
-                    img_obj = generar_collage_marketing(chunk, URL_BASE_SUPABASE, titulo_hoja, config_diseno_final)
+                    # --- GENERAR URLs FIRMADAS AL VUELO PARA CADA LIBRO EN EL CHUNK ---
+                    for libro in chunk:
+                        nombre_portada_b2 = libro.get("portada_b2") or f"{libro['libro_id']}.webp"
+                        libro["url_firmada_b2"] = generar_url_firmada_b2(nombre_portada_b2)
+                    
+                    img_obj = generar_collage_marketing(chunk, "", titulo_hoja, config_diseno_final)
                     if img_obj: 
                         st.session_state.hojas_generadas.append((titulo_hoja, img_obj))
 
-            # Finalizar barra de progreso limpiamente
             barra_progreso_collages.progress(1.0, text="✨ ¡Catálogo generado exitosamente!")
             time.sleep(0.5)
 
@@ -551,7 +561,6 @@ def mostrar_generador_marketing():
                     img_bytes = buf.getvalue()
                     
                     b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                    # Diseño CSS/HTML Premium
                     html_str = f"""
                     <div style="
                         text-align: center; 
@@ -593,7 +602,6 @@ def mostrar_generador_marketing():
         st.markdown("#### 📦 Descarga Masiva del Catálogo Completo")
         st.caption("Usa estos botones para descargar todas las hojas generadas de forma conjunta.")
         
-        # 1. Generación del Archivo ZIP Seguro
         zip_buf = io.BytesIO()
         try:
             with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zip_file:
@@ -605,10 +613,9 @@ def mostrar_generador_marketing():
                     zip_file.writestr(file_name, img_bytes)
             zip_data = zip_buf.getvalue()
         except Exception as e:
-            st.error(f"Error al estructurar el archivo ZIP: {e}")
+            st.error(f"Error al organizar el archivo ZIP: {e}")
             zip_data = None
         
-        # 2. Generación del Documento PDF Seguro
         pdf_buf = io.BytesIO()
         try:
             if hojas:
@@ -620,7 +627,6 @@ def mostrar_generador_marketing():
             st.error(f"Error al estructurar el documento PDF consolidado: {e}")
             pdf_data = None
         
-        # Renderizado de botones en columnas simétricas
         col_zip, col_pdf = st.columns(2)
         
         with col_zip:
