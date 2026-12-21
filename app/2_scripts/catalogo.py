@@ -22,9 +22,9 @@ B2_APPLICATION_KEY = st.secrets.get("backblaze", {}).get("application_key") or o
 B2_ENDPOINT = st.secrets.get("backblaze", {}).get("endpoint") or "https://s3.us-east-005.back2.com"
 B2_BUCKET_NAME = st.secrets.get("backblaze", {}).get("bucket_name") or "alba-libreria-portadas"
 
-@st.cache_data(ttl=300)  # Caché de firmas por 5 minutos para máxima velocidad
+@st.cache_data(ttl=86400)  # Caché de firmas por 24 horas para evitar peticiones redundantes
 def generar_url_firmada_catalogo(nombre_archivo):
-    """Genera una URL firmada segura S3v4 para que el navegador descargue directo desde B2"""
+    """Generar una URL firmada segura S3v4 válida por 24 horas para permitir caché de navegador"""
     try:
         b2 = boto3.client(
             service_name='s3',
@@ -36,7 +36,7 @@ def generar_url_firmada_catalogo(nombre_archivo):
         url = b2.generate_presigned_url(
             'get_object',
             Params={'Bucket': B2_BUCKET_NAME, 'Key': nombre_archivo},
-            ExpiresIn=3600
+            ExpiresIn=86400  # ⚡ OPTIMIZACIÓN: Firma válida por 24 horas (máximo permitido por B2)
         )
         return url
     except Exception:

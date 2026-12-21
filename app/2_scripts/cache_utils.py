@@ -4,7 +4,7 @@ import pandas as pd
 from utilidades import get_db_connection
 from datetime import datetime
 
-@st.cache_data(ttl=1800) 
+@st.cache_data(ttl=7200)  # Sube el caché de 30 min a 2 horas para velocidad ultra-rápida
 def obtener_libros_publicables():
     """
     Filtro Maestro: Obtiene libros visibles, con precio > 0 y con portada marcada en Base de Datos.
